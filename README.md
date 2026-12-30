@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>A llama.cpp fork that verifies 8 draft tokens in 33 ms instead of 54.</strong><br>
+  <strong>A llama.cpp fork that verifies 8 tokens in 33 ms instead of 54.</strong><br>
   Qwen3.8-27B + DFlash2 speculative decoding on one RTX 3090. Kernel changes keep the output bit-identical.
 </p>
 
@@ -28,7 +28,7 @@ Everything else is upstream llama.cpp. Its documentation lives in [docs/](docs/)
 
 | | Change | Effect |
 | --- | --- | --- |
-| **MMSQ** | Small-batch (N <= 16) quantized GEMM on int8 tensor cores for IQ4_XS, Q4_K, Q5_K, Q6_K: split-K, activation reuse, occupancy-aware dispatch | Weights stream at 750-830 GB/s of ~840; most of the speedup |
+| **MMSQ** | Small-batch (5 <= N <= 16 by default) quantized GEMM on int8 tensor cores for IQ4_XS, Q4_K, Q5_K, Q6_K: split-K, activation reuse, occupancy-aware dispatch | Weights stream at 750-830 GB/s of ~840; most of the speedup |
 | **Fused norm** | Residual add + RMS norm + weight + MMSQ activation quantization as one kernel | 127 fewer kernels per step, bit-exact |
 | **Q4 MMA attention** | q4_0 K/V decoded straight into the 8-query MMA flash-attention tiles | 95.8 -> 109.7 tok/s at 91K context |
 | **GPU grammar** | Tool-call grammars compiled to a DFA, masked and sampled on the GPU (Philox RNG) | No logits copy to the host on tool requests |
@@ -37,8 +37,7 @@ Everything else is upstream llama.cpp. Its documentation lives in [docs/](docs/)
 | **Sleep cache** | Server snapshots KV and recurrent state to disk on idle unload and restores it on wake | Long contexts survive idle sleep |
 | **Race fix** | Write-after-read race on `KQ` in `flash_attn_ext_vec` (fixed upstream in [#30573](https://github.com/ggml-org/llama.cpp/pull/30573), after `upstream-base`) | racecheck 2.2M hazards -> 0 |
 
-GPU sampling falls back to standard sampling for any request it can't serve (penalties,
-logprobs, reasoning budget, regex triggers), so no request is rejected.
+The server retries sampler setup with standard sampling for unsupported request settings such as active penalties, logprobs, reasoning budgets and regex triggers.
 
 ## Tested with
 
@@ -77,19 +76,21 @@ cmake -S . -B build -G Ninja -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86 -DCMAK
 ninja -C build llama-server
 ```
 
-Example server for the target setup:
+These DFlash2 settings require one server slot and full offload of both models to the same GPU. Example with the [tested GGUF files](#tested-with) in the current directory:
 
 ```sh
 GGML_CUDA_FATTN_Q4_MMA=1 LLAMA_GPU_SAMPLING=1 LLAMA_DFLASH_GPU_FEATURES=1 \
-build/bin/llama-server -m target-IQ4_XS.gguf --ctx-size 98304 --gpu-layers 999 --flash-attn on \
+build/bin/llama-server -m Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-IQ4_XS.gguf \
+  --parallel 1 --ctx-size 98304 --gpu-layers 999 --flash-attn on \
   --cache-type-k q4_0 --cache-type-v q4_0 \
-  --spec-draft-model DFlash2-Q4_K_M.gguf --spec-type draft-dflash --spec-draft-ngl 999 \
+  --spec-draft-model Qwen3.8-27B-DFlash2-Q4_K_M.gguf --spec-type draft-dflash --spec-draft-ngl 999 \
   --spec-draft-n-max 7 --spec-draft-p-min 0 --backend-sampling --jinja
 ```
 
-The benchmarks also used `--parallel 1 --split-mode none --spec-draft-device CUDA0
+The benchmarks also used `--split-mode none --spec-draft-device CUDA0
 --spec-draft-poll 1 --spec-draft-type-k f16 --spec-draft-type-v f16 --threads 12 --threads-batch 16
 --batch-size 2048 --ubatch-size 512 --reasoning-format deepseek --poll 10`.
+These flags reproduce the server configuration. The prompts and timing harness for the table above are not included in this fork.
 
 ## Switches
 
